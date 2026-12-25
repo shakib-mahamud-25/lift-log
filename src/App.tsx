@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndP
 import { collection, deleteDoc, doc, onSnapshot, orderBy, query, setDoc } from 'firebase/firestore'
 import { auth, db } from './firebase'
 import { DEFAULT, Day, Session, SetLog, newSession, previous } from './routine'
+import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth'
 
 const fail = (e: Error) => alert(e.message)
 
@@ -21,6 +22,7 @@ function Login() {
     <div className="flex gap-2">
       <button className="btn main" onClick={() => signInWithEmailAndPassword(auth, email, pw).catch(fail)}>Sign in</button>
       <button className="btn" onClick={() => createUserWithEmailAndPassword(auth, email, pw).catch(fail)}>Create account</button>
+      <button className="btn" onClick={() => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail)}>Google</button>
     </div></>
 }
 
