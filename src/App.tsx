@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, User } from 'firebase/auth'
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, User, GoogleAuthProvider, signInWithPopup } from 'firebase/auth'
 import { collection, deleteDoc, doc, onSnapshot, orderBy, query, setDoc } from 'firebase/firestore'
 import { auth, db } from './firebase'
+import { Dashboard, Progress, Anatomy, Body, suggest } from './stats'
 import { DEFAULT, Day, Session, SetLog, newSession, previous } from './routine'
-import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth'
 
 const fail = (e: Error) => alert(e.message)
 
@@ -11,7 +11,7 @@ export default function App() {
   const [user, setUser] = useState<User | null | undefined>()
   useEffect(() => onAuthStateChanged(auth, setUser), [])
   if (user === undefined) return <p className="p-6">Loading</p>
-  return <main className="max-w-xl mx-auto p-4 space-y-4">{user ? <Home key={user.uid} uid={user.uid} /> : <Login />}</main>
+  return <main className="max-w-5xl mx-auto p-4 pb-24 space-y-4 md:ml-[230px] md:p-8">{user ? <Home key={user.uid} uid={user.uid} /> : <Login />}</main>
 }
 
 function Login() {
@@ -30,14 +30,17 @@ function Home({ uid }: { uid: string }) {
   const [sessions, setSessions] = useState<Session[]>()
   const [days, setDays] = useState<Day[]>(DEFAULT)
   const [pending, setPending] = useState(false)
-  const [tab, setTab] = useState<'Workout' | 'History' | 'Routine'>('Workout')
+  const [tab, setTab] = useState<'Home' | 'Workout' | 'Anatomy' | 'Progress' | 'Settings'>('Home')
+  const [body, setBody] = useState<Body>({ weights: [], step: 2.5 })
+  const bodyRef = doc(db, 'users', uid, 'meta', 'body')
   const ref = (id: string) => doc(db, 'users', uid, 'sessions', id)
   const routineRef = doc(db, 'users', uid, 'meta', 'routine')
   useEffect(() => {
     const a = onSnapshot(query(collection(db, 'users', uid, 'sessions'), orderBy('date', 'desc')), { includeMetadataChanges: true },
       s => { setSessions(s.docs.map(d => d.data() as Session)); setPending(s.metadata.hasPendingWrites) }, fail)
     const b = onSnapshot(routineRef, d => d.exists() && setDays(d.data().days), fail)
-    return () => { a(); b() }
+    const c = onSnapshot(bodyRef, d => d.exists() && setBody(d.data() as Body), fail)
+    return () => { a(); b(); c() }
   }, [uid])
   if (!sessions) return <p>Loading your workouts</p>
   // Not awaited: offline writes only resolve after the server confirms them
@@ -47,21 +50,22 @@ function Home({ uid }: { uid: string }) {
   const done = sessions.filter(s => s.status === 'done')
 
   return <>
-    <header className="flex justify-between items-center"><h1>Lift Log</h1>
-      <button className="text-sm underline" onClick={() => signOut(auth)}>Sign out</button></header>
-    <p>{done.filter(s => s.date >= +monday).length} of {days.length} workouts this week, {done.length} in total. {pending ? 'Waiting to sync.' : ''}</p>
-    <nav className="flex gap-2">{(['Workout','History','Routine'] as const).map(t =>
-      <button key={t} className={`btn ${tab === t ? 'main' : ''}`} onClick={() => setTab(t)}>{t}</button>)}</nav>
-
+    <header className="flex justify-between items-baseline"><h1>{tab}</h1><span className="text-sm">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span></header>
+    {pending && <p className="text-sm">Waiting to sync</p>}
+    <nav className="nav">{(['Home','Workout','Anatomy','Progress','Settings'] as const).map(t =>
+      <button key={t} aria-current={tab === t} onClick={() => setTab(t)}>{t}</button>)}</nav>
+    {tab === 'Home' && <Dashboard done={done} days={days} body={body} week={+monday} go={() => setTab('Workout')} />}
+    {tab === 'Anatomy' && <Anatomy done={done} />}
+    {tab === 'Progress' && <Progress done={done} body={body} save={x => void setDoc(bodyRef, x).catch(fail)} />}
     {tab === 'Workout' && (active
-      ? <Workout key={active.id} initial={active} history={done} save={save} discard={() => void deleteDoc(ref(active.id))} />
+      ? <Workout key={active.id} initial={active} history={done} step={body.step} save={save} discard={() => void deleteDoc(ref(active.id))} />
       : days.map(d => <section key={d.name} className="bg-white rounded-lg p-4 space-y-2">
           <h2>{d.name}</h2><p className="text-sm">{d.exercises.map(e => e.name).join(', ')}</p>
           <button className="btn main mr-2" onClick={() => save(newSession(d, done))}>Start</button>
           <button className="btn" onClick={() => save({ ...newSession(d, done), status: 'skipped' })}>Skip</button>
         </section>))}
 
-    {tab === 'History' && (sessions.filter(s => s.status !== 'active').map(s =>
+    {tab === 'Progress' && (sessions.filter(s => s.status !== 'active').map(s =>
       <details key={s.id} className="bg-white rounded-lg p-3">
         <summary>{new Date(s.date).toLocaleDateString()}: {s.day} {s.status === 'skipped' && '(skipped)'}</summary>
         {s.status === 'done' && s.exercises.map((e, i) => <p key={i} className="text-sm mt-2"><b>{e.name}</b><br />
@@ -69,11 +73,17 @@ function Home({ uid }: { uid: string }) {
         {s.note && <p className="text-sm mt-2">{s.note}</p>}
       </details>))}
 
-    {tab === 'Routine' && <Routine initial={days} save={d => { void setDoc(routineRef, { days: d }).catch(fail); setTab('Workout') }} />}
+    {tab === 'Settings' && <>
+      <label className="block">Smallest weight increase (kg)<input type="number" step="0.25" value={body.step} onChange={e => void setDoc(bodyRef, { ...body, step: +e.target.value }).catch(fail)} /></label>
+      <button className="btn mr-2" onClick={() => download('lift-log.json', JSON.stringify({ sessions, days, body }))}>Export JSON</button>
+      <button className="btn mr-2" onClick={() => download('sets.csv', 'date,exercise,kg,reps,reps_left\n' + done.flatMap(x => x.exercises.flatMap(e => e.log.filter(l => l.done).map(l => [new Date(x.date).toISOString(), `"${e.name.replace(/"/g, '""')}"`, l.kg, l.reps, l.rir].join(',')))).join('\n'))}>Export CSV</button>
+      <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
+      <h2>Routine</h2><Routine initial={days} save={d => { void setDoc(routineRef, { days: d }).catch(fail); setTab('Workout') }} />
+    </>}
   </>
 }
 
-function Workout({ initial, history, save, discard }: { initial: Session; history: Session[]; save: (s: Session) => void; discard: () => void }) {
+function Workout({ initial, history, step, save, discard }: { step: number; initial: Session; history: Session[]; save: (s: Session) => void; discard: () => void }) {
   const [s, setS] = useState(initial)
   const [rest, setRest] = useState(0)
   useEffect(() => { if (rest > 0) { const t = setTimeout(() => setRest(rest - 1), 1000); return () => clearTimeout(t) } }, [rest])
@@ -85,6 +95,8 @@ function Workout({ initial, history, save, discard }: { initial: Session; histor
     {s.exercises.map((e, i) => <section key={i} className="bg-white rounded-lg p-3 space-y-2">
       <h2>{e.name}</h2>
       <p className="text-sm">{e.sets} × {e.target}. Last time: {previous(history, e.name).map(l => `${l.kg ? l.kg + ' kg × ' : ''}${l.reps}`).join(', ') || 'none'}</p>
+      {suggest(history, e, step) && <p className="text-sm font-semibold">{suggest(history, e, step)!.text}
+        {suggest(history, e, step)!.kg && <button className="btn ml-2" onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: x.log.map(l => l.done ? l : { ...l, kg: suggest(history, e, step)!.kg! }) } : x) })}>Use it</button>}</p>}
       {e.log.map((l, j) => <div key={j} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2">
         <input inputMode="decimal" placeholder="kg" aria-label="Weight in kg" value={l.kg} onChange={v => setLog(i, j, { kg: v.target.value })} />
         <input inputMode="numeric" placeholder={e.target.includes('sec') ? 'sec' : 'reps'} aria-label="Reps or seconds" value={l.reps} onChange={v => setLog(i, j, { reps: v.target.value })} />
@@ -92,13 +104,15 @@ function Workout({ initial, history, save, discard }: { initial: Session; histor
           <option value="">Left?</option><option>0</option><option>1</option><option>2</option><option>3+</option></select>
         <button className={`btn ${l.done ? 'done' : ''}`} disabled={!l.done && !l.reps} onClick={() => { setLog(i, j, { done: !l.done }); if (!l.done) setRest(90) }}>{l.done ? '✓' : 'Log'}</button>
       </div>)}
+      <button className="btn mr-2" onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: [...x.log, { ...(x.log[x.log.length - 1] ?? { kg: '', reps: '' }), rir: '', done: false }] } : x) })}>Add set</button>
+      <button className="btn" disabled={!e.log.length || e.log[e.log.length - 1].done} onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: x.log.slice(0, -1) } : x) })}>Remove set</button>
     </section>)}
     <input placeholder="Session note" value={s.note} onChange={e => update({ ...s, note: e.target.value })} />
-    <div className="flex gap-2 pb-16">
+    <div className="flex gap-2 sticky bottom-16 md:bottom-2 card">
       <button className="btn main" onClick={() => save({ ...s, status: 'done' })}>Finish workout</button>
       <button className="btn" onClick={() => confirm('Delete this workout?') && discard()}>Discard</button>
     </div>
-    {rest > 0 && <button className="btn done fixed bottom-4 right-4" onClick={() => setRest(0)}>Rest {rest}s. Tap to skip</button>}
+    {rest > 0 && <button className="btn done fixed bottom-36 right-4" onClick={() => setRest(0)}>Rest {rest}s. Tap to skip</button>}
   </>
 }
 
@@ -117,4 +131,8 @@ function Routine({ initial, save }: { initial: Day[]; save: (d: Day[]) => void }
     <button className="btn" onClick={() => edit(i, x => { x.exercises.push({ name: 'New exercise', sets: 2, target: '12' }) })}>Add exercise</button>
   </section>)}
   <button className="btn main" onClick={() => save(days)}>Save routine</button></>
+}
+
+function download(name: string, text: string) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click()
 }
