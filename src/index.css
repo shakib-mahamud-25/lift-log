@@ -1,0 +1,8 @@
+@import "tailwindcss";
+body{font-family:Barlow,system-ui,sans-serif;background:#eef1f4;color:#14213d}
+h1,h2{font-family:'Barlow Condensed',Barlow,sans-serif;font-weight:700}
+h1{font-size:2.25rem}h2{font-size:1.5rem}
+input,select{background:#fff;border:1px solid #c5ccd6;border-radius:6px;padding:.5rem;min-width:0;width:100%}
+.btn{border:1px solid #14213d;border-radius:6px;padding:.5rem .9rem;font-weight:600}
+.main{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+.done{background:#facc15;border-color:#a16207}
