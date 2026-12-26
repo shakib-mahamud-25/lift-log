@@ -1,164 +1,157 @@
-import { useEffect, useState } from 'react'
-import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, User, GoogleAuthProvider, signInWithPopup, sendPasswordResetEmail } from 'firebase/auth'
-import { collection, deleteDoc, doc, onSnapshot, orderBy, query, setDoc } from 'firebase/firestore'
-import { auth, db } from './firebase'
-import { Dashboard, Progress, Anatomy, Body, suggest, MAP } from './stats'
-import { Library, Tour, Lib } from './extra'
-import { DEFAULT, Day, Session, SetLog, newSession, previous } from './routine'
+import { StrictMode, useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { initializeApp } from 'firebase/app'
+import { getAuth, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth'
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore'
+import { DEFAULT, Day, Session, SetLog } from './data'
+import './index.css'
+import { Anatomy, Progress, Weight, MUSCLES, advice } from './extra'
+if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js')
 
-const fail = (e: Error) => alert(e.message)
+const env = import.meta.env
+const app = initializeApp({ apiKey: env.VITE_FIREBASE_API_KEY, authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: env.VITE_FIREBASE_PROJECT_ID, appId: env.VITE_FIREBASE_APP_ID })
+const auth = getAuth(app)
+const db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) })
+const date = (t: number) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
 
-export default function App() {
-  const [user, setUser] = useState<User | null | undefined>()
+function Root() {
+  const [user, setUser] = useState<User | null>()
   useEffect(() => onAuthStateChanged(auth, setUser), [])
-  if (user === undefined) return <p className="p-6">Loading</p>
-  return <main className="max-w-5xl mx-auto p-4 pb-24 space-y-4 md:ml-[230px] md:p-8">{user ? <Home key={user.uid} uid={user.uid} /> : <Login />}</main>
+  if (user === undefined) return <p className="p-6">Loading…</p>
+  if (!user) return (
+    <main className="mx-auto max-w-sm p-8 space-y-4"><h1>Lift Log</h1><p>Sign in to keep your workouts synced.</p>
+      <button className="btn primary" onClick={() => signInWithPopup(auth, new GoogleAuthProvider()).catch(e => alert(e.message))}>Sign in with Google</button></main>)
+  return <Main key={user.uid} uid={user.uid} />
 }
 
-function Login() {
-  const [email, setEmail] = useState(''), [pw, setPw] = useState('')
-  return <><h1>Lift Log</h1>
-    <input type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} />
-    <input type="password" placeholder="Password (6+ characters)" value={pw} onChange={e => setPw(e.target.value)} />
-    <div className="flex gap-2">
-      <button className="btn main" onClick={() => signInWithEmailAndPassword(auth, email, pw).catch(fail)}>Sign in</button>
-      <button className="btn" onClick={() => createUserWithEmailAndPassword(auth, email, pw).catch(fail)}>Create account</button>
-      <button className="btn" onClick={() => signInWithPopup(auth, new GoogleAuthProvider()).catch(fail)}>Google</button>
-      <button className="underline" onClick={() => sendPasswordResetEmail(auth, email).then(() => alert('Reset email sent')).catch(fail)}>Reset password</button>
-    </div></>
-}
-
-function Home({ uid }: { uid: string }) {
-  const [sessions, setSessions] = useState<Session[]>()
-  const [days, setDays] = useState<Day[]>(DEFAULT)
-  const [pending, setPending] = useState(false)
-  const [tab, setTab] = useState<'Home' | 'Workout' | 'Anatomy' | 'Progress' | 'Settings'>('Home')
-  const [body, setBody] = useState<Body>({ weights: [], step: 2.5 })
-  const bodyRef = doc(db, 'users', uid, 'meta', 'body')
-  const [lib, setLib] = useState<Lib>({})
-  const [tour, setTour] = useState(() => { try { return !localStorage.getItem('toured') } catch { return true } })
-  const libRef = doc(db, 'users', uid, 'meta', 'library')
-  const putLib = (l: Lib) => { Object.entries(l).forEach(([n, x]) => { if (x.muscles) MAP[n] = x.muscles }); setLib(l) }
-  const restore = async (file: File) => {
-    try {
-      const d = JSON.parse(await file.text())
-      if (!Array.isArray(d.sessions)) throw new Error('This is not a Lift Log export')
-      if (!confirm(`Import ${d.sessions.length} workouts? Matching records will be replaced.`)) return
-      d.sessions.forEach((s: Session) => void setDoc(ref(s.id), s).catch(fail))
-      if (d.days) void setDoc(routineRef, { days: d.days }).catch(fail)
-      if (d.body) void setDoc(bodyRef, d.body).catch(fail)
-      if (d.library) void setDoc(libRef, d.library).catch(fail)
-    } catch (e) { fail(e as Error) }
-  }
-  const ref = (id: string) => doc(db, 'users', uid, 'sessions', id)
-  const routineRef = doc(db, 'users', uid, 'meta', 'routine')
-  useEffect(() => {
-    const a = onSnapshot(query(collection(db, 'users', uid, 'sessions'), orderBy('date', 'desc')), { includeMetadataChanges: true },
-      s => { setSessions(s.docs.map(d => d.data() as Session)); setPending(s.metadata.hasPendingWrites) }, fail)
-    const b = onSnapshot(routineRef, d => d.exists() && setDays(d.data().days), fail)
-    const c = onSnapshot(bodyRef, d => d.exists() && setBody(d.data() as Body), fail)
-    const l = onSnapshot(libRef, d => d.exists() && putLib(d.data() as Lib), fail)
-    return () => { a(); b(); c(); l() }
-  }, [uid])
-  if (!sessions) return <p>Loading your workouts</p>
-  // Not awaited: offline writes only resolve after the server confirms them
-  const save = (s: Session) => void setDoc(ref(s.id), s).catch(fail)
-  const active = sessions.find(s => s.status === 'active')
-  const monday = new Date(); monday.setHours(0,0,0,0); monday.setDate(monday.getDate() - ((monday.getDay() + 1) % 7)) // week starts Saturday
-  const done = sessions.filter(s => s.status === 'done')
-
-  return <>
-    <header className="flex justify-between items-baseline"><h1>{tab}</h1><span className="text-sm">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span></header>
-    {pending && <p className="text-sm">Waiting to sync</p>}
-    <nav className="nav">{(['Home','Workout','Anatomy','Progress','Settings'] as const).map(t =>
-      <button key={t} aria-current={tab === t} onClick={() => setTab(t)}>{t}</button>)}</nav>
-    {tour && <Tour go={setTab} close={() => { setTour(false); try { localStorage.setItem('toured', '1') } catch {} }} />}
-    {tab === 'Home' && <Dashboard done={done} days={days} body={body} week={+monday} go={() => setTab('Workout')} />}
-    {tab === 'Anatomy' && <Anatomy done={done} />}
-    {tab === 'Progress' && <Progress done={done} body={body} save={x => void setDoc(bodyRef, x).catch(fail)} />}
-    {tab === 'Workout' && (active
-      ? <Workout key={active.id} initial={active} history={done} step={body.step} save={save} discard={() => void deleteDoc(ref(active.id))} />
-      : days.map(d => <section key={d.name} className="bg-white rounded-lg p-4 space-y-2">
-          <h2>{d.name}</h2><p className="text-sm">{d.exercises.map(e => e.name).join(', ')}</p>
-          <button className="btn main mr-2" onClick={() => save(newSession(d, done))}>Start</button>
-          <button className="btn" onClick={() => save({ ...newSession(d, done), status: 'skipped' })}>Skip</button>
-        </section>))}
-
-    {tab === 'Workout' && !active && <Library lib={lib} save={l => { putLib(l); void setDoc(libRef, l).catch(fail) }} />}
-
-    {tab === 'Progress' && (sessions.filter(s => s.status !== 'active').map(s =>
-      <details key={s.id} className="bg-white rounded-lg p-3">
-        <summary>{new Date(s.date).toLocaleDateString()}: {s.day} {s.status === 'skipped' && '(skipped)'}</summary>
-        {s.status === 'done' && s.exercises.map((e, i) => <p key={i} className="text-sm mt-2"><b>{e.name}</b> {e.note}<br />
-          {e.log.filter(l => l.done).map(l => `${l.kg ? l.kg + ' kg × ' : ''}${l.reps}`).join(', ') || 'No sets logged'}</p>)}
-        {s.note && <p className="text-sm mt-2">{s.note}</p>}
-      </details>))}
-
-    {tab === 'Settings' && <>
-      <label className="block">Smallest weight increase (kg)<input type="number" step="0.25" value={body.step} onChange={e => void setDoc(bodyRef, { ...body, step: +e.target.value }).catch(fail)} /></label>
-      <button className="btn mr-2" onClick={() => download('lift-log.json', JSON.stringify({ sessions, days, body, library: lib }))}>Export JSON</button>
-      <button className="btn mr-2" onClick={() => download('sets.csv', 'date,exercise,kg,reps,reps_left\n' + done.flatMap(x => x.exercises.flatMap(e => e.log.filter(l => l.done).map(l => [new Date(x.date).toISOString(), `"${e.name.replace(/"/g, '""')}"`, l.kg, l.reps, l.rir].join(',')))).join('\n'))}>Export CSV</button>
-      <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
-      <label className="block">Import a JSON backup<input type="file" accept=".json" onChange={e => e.target.files?.[0] && void restore(e.target.files[0])} /></label>
-      <button className="btn" onClick={() => { setTour(true); setTab('Home') }}>Replay tour</button>
-      <p className="text-sm">Signed in as {auth.currentUser?.email}. {pending ? 'Changes waiting to sync.' : 'No changes waiting to sync.'}</p>
-      <h2>Routine</h2><Routine initial={days} save={d => { void setDoc(routineRef, { days: d }).catch(fail); setTab('Workout') }} />
-    </>}
-  </>
-}
-
-function Workout({ initial, history, step, save, discard }: { step: number; initial: Session; history: Session[]; save: (s: Session) => void; discard: () => void }) {
-  const [s, setS] = useState(initial)
+function Main({ uid }: { uid: string }) {
+  const [tab, setTab] = useState('Home')
+  const [routine, setRoutine] = useState<Day[]>(DEFAULT)
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [draft, setDraft] = useState<Session | null>(null)
   const [rest, setRest] = useState(0)
+  const [weights, setWeights] = useState<Weight[]>([])
+  const [target, setTarget] = useState(60)
+  const profileRef = doc(db, 'users', uid, 'meta', 'profile')
+  useEffect(() => onSnapshot(profileRef, s => s.exists() && setTarget(s.data().target)), [uid])
+  useEffect(() => onSnapshot(collection(db, 'users', uid, 'weights'), q => setWeights(q.docs.map(d => d.data() as Weight).sort((a, b) => a.date.localeCompare(b.date)))), [uid])
+  const addWeight = (w: Weight) => setDoc(doc(db, 'users', uid, 'weights', w.date), w)
+  const download = (name: string, text: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click() }
+  const csv = () => [['date','day','exercise','set','kg','reps'], ...done.flatMap(s => s.exercises.flatMap(e => e.log.filter(l => l.done).map((l, i) => [new Date(s.startedAt).toISOString(), s.day, e.name, i + 1, l.kg, l.reps])))]
+    .map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n')
+  const restore = async (f?: File) => { if (!f) return
+    try { const data = JSON.parse(await f.text())
+      if (!confirm('Import this backup? Matching records will be overwritten.')) return
+      data.sessions.forEach((x: Session) => setDoc(doc(db, 'users', uid, 'sessions', x.id), x))
+      data.weights.forEach(addWeight); saveRoutine(data.routine); setDoc(profileRef, { target: data.target })
+    } catch { alert('That file is not a Lift Log backup.') } }
+  const routineRef = doc(db, 'users', uid, 'meta', 'routine')
+
+  useEffect(() => onSnapshot(routineRef, s => s.exists() && setRoutine(s.data().days)), [uid])
+  useEffect(() => onSnapshot(collection(db, 'users', uid, 'sessions'),
+    q => setSessions(q.docs.map(d => d.data() as Session).sort((a, b) => b.startedAt - a.startedAt))), [uid])
   useEffect(() => { if (rest > 0) { const t = setTimeout(() => setRest(rest - 1), 1000); return () => clearTimeout(t) } }, [rest])
-  const update = (next: Session) => { setS(next); save(next) }
-  const setLog = (i: number, j: number, patch: Partial<SetLog>) => update({ ...s, exercises: s.exercises.map((e, a) =>
-    a !== i ? e : { ...e, log: e.log.map((l, b) => b === j ? { ...l, ...patch } : l) }) })
-  return <>
-    <h2>{s.day}</h2>
-    {s.exercises.map((e, i) => <section key={i} className="bg-white rounded-lg p-3 space-y-2">
-      <h2>{e.name}</h2>
-      <p className="text-sm">{MAP[e.name]?.split('|')[0].replaceAll(',', ', ')}</p>
-      <p className="text-sm">{e.sets} × {e.target}. Last time: {previous(history, e.name).map(l => `${l.kg ? l.kg + ' kg × ' : ''}${l.reps}`).join(', ') || 'none'}</p>
-      {suggest(history, e, step) && <p className="text-sm font-semibold">{suggest(history, e, step)!.text}
-        {suggest(history, e, step)!.kg && <button className="btn ml-2" onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: x.log.map(l => l.done ? l : { ...l, kg: suggest(history, e, step)!.kg! }) } : x) })}>Use it</button>}</p>}
-      <input placeholder="Exercise note" value={e.note ?? ''} onChange={v => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, note: v.target.value } : x) })} />
-      {e.log.map((l, j) => <div key={j} className="grid grid-cols-[1fr_1fr_1fr_auto] gap-2">
-        <input inputMode="decimal" placeholder="kg" aria-label="Weight in kg" value={l.kg} onChange={v => setLog(i, j, { kg: v.target.value })} />
-        <input inputMode="numeric" placeholder={e.target.includes('sec') ? 'sec' : 'reps'} aria-label="Reps or seconds" value={l.reps} onChange={v => setLog(i, j, { reps: v.target.value })} />
-        <select aria-label="Reps left in reserve" value={l.rir} onChange={v => setLog(i, j, { rir: v.target.value })}>
-          <option value="">Left?</option><option>0</option><option>1</option><option>2</option><option>3+</option></select>
-        <button className={`btn ${l.done ? 'done' : ''}`} disabled={!l.done && !l.reps} onClick={() => { setLog(i, j, { done: !l.done }); if (!l.done) setRest(90) }}>{l.done ? '✓' : 'Log'}</button>
-      </div>)}
-      <button className="btn mr-2" onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: [...x.log, { ...(x.log[x.log.length - 1] ?? { kg: '', reps: '' }), rir: '', done: false }] } : x) })}>Add set</button>
-      <button className="btn" disabled={!e.log.length || e.log[e.log.length - 1].done} onClick={() => update({ ...s, exercises: s.exercises.map((x, a) => a === i ? { ...x, log: x.log.slice(0, -1) } : x) })}>Remove set</button>
-    </section>)}
-    <input placeholder="Session note" value={s.note} onChange={e => update({ ...s, note: e.target.value })} />
-    <div className="flex gap-2 sticky bottom-16 md:bottom-2 card">
-      <button className="btn main" onClick={() => save({ ...s, status: 'done' })}>Finish workout</button>
-      <button className="btn" onClick={() => confirm('Delete this workout?') && discard()}>Discard</button>
-    </div>
-    {rest > 0 && <button className="btn done fixed bottom-36 right-4" onClick={() => setRest(0)}>Rest {rest}s. Tap to skip</button>}
-  </>
+
+  const active = draft ?? sessions.find(s => s.status === 'active')
+  const done = sessions.filter(s => s.status === 'done')
+  const week = done.filter(s => Date.now() - s.startedAt < 7 * 864e5).length
+  const next = routine.length ? (routine.findIndex(d => d.title === done[0]?.day) + 1) % routine.length : 0
+
+  // Writes are not awaited, so logging keeps working offline.
+  const save = (s: Session) => { setDraft(s.status === 'active' ? s : null); setDoc(doc(db, 'users', uid, 'sessions', s.id), s) }
+  const saveRoutine = (days: Day[]) => { setRoutine(days); setDoc(routineRef, { days }) }
+  const previous = (name: string) => done.flatMap(s => s.exercises.filter(e => e.name === name && e.log.some(l => l.done))
+    .map(e => e.log.filter(l => l.done)))[0]
+
+  const start = (day: Day, status: Session['status'] = 'active') => {
+    save({ id: crypto.randomUUID(), day: day.title, startedAt: Date.now(), status, note: '',
+      exercises: day.exercises.map(e => { const p = previous(e.name)
+        return { ...e, log: Array.from({ length: e.sets }, (_, i) => ({ kg: p?.[i]?.kg ?? '', reps: p?.[i]?.reps ?? '', done: false })) } }) })
+    if (status === 'active') setTab('Workout')
+  }
+  const setLog = (i: number, log: SetLog[]) => active && save({ ...active, exercises: active.exercises.map((e, x) => x === i ? { ...e, log } : e) })
+
+  return (
+    <div className="mx-auto max-w-3xl p-4 pb-28 md:pl-48 space-y-4">
+      <h1>{tab === 'Home' ? 'Lift Log' : tab}</h1>
+
+      {tab === 'Home' && <>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="card"><div className="big text-4xl">{week}/{routine.length}</div>Workouts in the last 7 days</div>
+          <div className="card"><div className="big text-4xl">{done.length}</div>Workouts completed</div>
+          <div className="card col-span-2"><div className="big text-4xl">{weights.at(-1)?.kg ?? '–'} / {target} kg</div>Current and target body weight</div>
+        </div>
+        {active ? <button className="btn primary w-full" onClick={() => setTab('Workout')}>Resume {active.day}</button>
+          : routine[next] && <div className="card"><h2>Next: {routine[next].title}</h2>
+            <button className="btn primary mt-3" onClick={() => start(routine[next])}>Start workout</button></div>}
+      </>}
+
+      {tab === 'Workout' && (!active ? routine.map((d, i) => (
+        <div className="card" key={i}><h2>{d.title}</h2><p className="my-2 text-sm">{d.exercises.map(e => e.name).join(', ')}</p>
+          <button className="btn primary mr-2" onClick={() => start(d)}>Start</button>
+          <button className="btn" onClick={() => start(d, 'skipped')}>Skip</button></div>
+      )) : <>
+        <h2>{active.day}</h2>
+        {active.exercises.map((e, i) => { const p = previous(e.name); return (
+          <div className="card space-y-2" key={i}>
+            <h2>{e.name}</h2>
+            <p className="text-sm">{e.muscle}, target {e.sets} × {e.reps}<br />Last time: {p ? p.map(l => `${l.kg || 'BW'} × ${l.reps}`).join(', ') : 'no record yet'}</p>
+            {(() => { const a = advice(e, done); return a && <p className="text-sm">{a.text} {a.kg && <button className="btn" onClick={() => setLog(i, e.log.map(l => l.done ? l : { ...l, kg: String(a.kg) }))}>Use {a.kg} kg</button>}</p> })()}
+            {e.log.map((l, j) => { const edit = (c: Partial<SetLog>) => setLog(i, e.log.map((o, x) => x === j ? { ...o, ...c } : o)); return (
+              <div className="flex gap-2 items-center" key={j}>
+                <span className="w-5">{j + 1}</span>
+                <input aria-label="Weight in kg" inputMode="decimal" placeholder="kg" value={l.kg} onChange={v => edit({ kg: v.target.value })} />
+                <input aria-label="Reps or seconds" inputMode="numeric" placeholder={e.reps.includes('sec') ? 'sec' : 'reps'} value={l.reps} onChange={v => edit({ reps: v.target.value })} />
+                <button className={`btn ${l.done ? 'primary' : ''}`} disabled={!l.reps} aria-pressed={l.done}
+                  onClick={() => { edit({ done: !l.done }); if (!l.done) setRest(90) }}>✓</button>
+              </div>) })}
+            <button className="btn text-sm mr-2" onClick={() => setLog(i, [...e.log, { kg: e.log.at(-1)?.kg ?? '', reps: '', done: false }])}>Add set</button>
+            <button className="btn text-sm" onClick={() => setLog(i, e.log.slice(0, -1))}>Remove set</button>
+          </div>) })}
+        <input placeholder="Session notes" value={active.note} onChange={v => save({ ...active, note: v.target.value })} />
+        <button className="btn primary w-full" onClick={() => { if (confirm('Finish this workout?')) { save({ ...active, status: 'done' }); setRest(0); setTab('History') } }}>Finish workout</button>
+      </>)}
+
+      {tab === 'History' && (sessions.length === 0 ? <p>Finish a workout and it will appear here.</p> :
+        sessions.filter(s => s.status !== 'active').map(s => (
+          <details className="card" key={s.id}><summary className="font-semibold">{date(s.startedAt)}, {s.day}{s.status === 'skipped' && ' (skipped)'}</summary>
+            {s.status === 'done' && s.exercises.map((e, i) => <p className="mt-2 text-sm" key={i}><b>{e.name}</b>: {e.log.filter(l => l.done).map(l => `${l.kg || 'BW'} × ${l.reps}`).join(', ') || 'not done'}</p>)}
+            {s.note && <p className="mt-2 text-sm">Note: {s.note}</p>}
+          </details>)))}
+
+      {tab === 'Anatomy' && <Anatomy sessions={done} />}
+      {tab === 'Progress' && <Progress sessions={sessions} weights={weights} target={target} onAdd={addWeight}
+        onDelete={d => deleteDoc(doc(db, 'users', uid, 'weights', d))} onTarget={n => { setTarget(n); setDoc(profileRef, { target: n }) }} />}
+
+      {tab === 'Routine' && <>
+        {routine.map((d, i) => { const put = (ex: Day['exercises']) => saveRoutine(routine.map((o, x) => x === i ? { ...o, exercises: ex } : o)); return (
+          <div className="card space-y-2" key={i}><input aria-label="Day name" value={d.title} onChange={v => saveRoutine(routine.map((o, x) => x === i ? { ...o, title: v.target.value } : o))} />
+            {d.exercises.map((e, j) => { const edit = (c: object) => put(d.exercises.map((o, x) => x === j ? { ...o, ...c } : o)); return (
+              <div className="grid grid-cols-[1fr_3.5rem_5rem_auto_auto] gap-1" key={j}>
+                <input aria-label="Exercise" value={e.name} onChange={v => edit({ name: v.target.value })} />
+                <input aria-label="Sets" type="number" min={1} value={e.sets} onChange={v => edit({ sets: Math.max(1, +v.target.value) })} />
+                <input aria-label="Reps" value={e.reps} onChange={v => edit({ reps: v.target.value })} />
+                <button className="btn" aria-label="Move up" disabled={!j} onClick={() => { const c = [...d.exercises]; [c[j - 1], c[j]] = [c[j], c[j - 1]]; put(c) }}>↑</button>
+                <button className="btn" aria-label="Remove" onClick={() => put(d.exercises.filter((_, x) => x !== j))}>×</button>
+                <select className="btn col-span-2" aria-label="Primary muscle" value={e.muscle} onChange={v => edit({ muscle: v.target.value })}>{[...new Set([e.muscle, ...MUSCLES])].map(m => <option key={m}>{m}</option>)}</select>
+                <label className="col-span-3 flex items-center gap-1 text-xs">Step kg<input type="number" step="0.5" value={(e as { step?: number }).step ?? 2} onChange={v => edit({ step: +v.target.value })} /></label>
+              </div>) })}
+            <button className="btn" onClick={() => put([...d.exercises, { name: 'New exercise', muscle: 'Other', sets: 2, reps: '12' }])}>Add exercise</button>
+          </div>) })}
+        <button className="btn" onClick={() => saveRoutine([...routine, { title: `Day ${routine.length + 1}`, exercises: [] }])}>Add workout day</button>
+        <div className="card space-y-2"><h2>Your data</h2>
+          <button className="btn mr-2" onClick={() => download('liftlog.json', JSON.stringify({ sessions, weights, routine, target }))}>Export JSON</button>
+          <button className="btn" onClick={() => download('liftlog.csv', csv())}>Export CSV</button>
+          <label className="block text-sm">Import JSON backup<input type="file" accept=".json" onChange={v => restore(v.target.files?.[0])} /></label></div>
+        <button className="btn" onClick={() => signOut(auth)}>Sign out</button>
+      </>}
+
+      {rest > 0 && <button className="btn primary fixed bottom-20 right-4" onClick={() => setRest(0)}>Rest {rest}s, tap to skip</button>}
+      <nav className="fixed bottom-0 inset-x-0 flex justify-around overflow-x-auto text-xs md:text-base md:right-auto md:top-0 md:w-44 md:flex-col md:justify-start md:gap-2 border-t border-(--line) bg-(--card) p-2">
+        {['Home', 'Workout', 'Anatomy', 'Progress', 'History', 'Routine'].map(t => <button key={t} className={`btn ${tab === t ? 'primary' : ''}`} onClick={() => setTab(t)}>{t}</button>)}
+      </nav>
+    </div>)
 }
 
-function Routine({ initial, save }: { initial: Day[]; save: (d: Day[]) => void }) {
-  const [days, setDays] = useState(initial)
-  const edit = (i: number, f: (d: Day) => void) => { const n = structuredClone(days); f(n[i]); setDays(n) }
-  return <>{days.map((d, i) => <section key={i} className="space-y-2">
-    <input aria-label="Day name" value={d.name} onChange={v => edit(i, x => { x.name = v.target.value })} />
-    {d.exercises.map((e, j) => <div key={j} className="grid grid-cols-[3fr_1fr_2fr_auto_auto] gap-1">
-      <input aria-label="Exercise" value={e.name} onChange={v => edit(i, x => { x.exercises[j].name = v.target.value })} />
-      <input aria-label="Sets" type="number" min="1" max="10" value={e.sets} onChange={v => edit(i, x => { x.exercises[j].sets = Math.min(10, Math.max(1, +v.target.value)) })} />
-      <input aria-label="Rep target" value={e.target} onChange={v => edit(i, x => { x.exercises[j].target = v.target.value })} />
-      <button aria-label="Move up" disabled={!j} onClick={() => edit(i, x => { x.exercises.splice(j - 1, 0, ...x.exercises.splice(j, 1)) })}>↑</button>
-      <button aria-label="Remove" onClick={() => edit(i, x => { x.exercises.splice(j, 1) })}>✕</button>
-    </div>)}
-    <button className="btn" onClick={() => edit(i, x => { x.exercises.push({ name: 'New exercise', sets: 2, target: '12' }) })}>Add exercise</button>
-  </section>)}
-  <button className="btn main" onClick={() => save(days)}>Save routine</button></>
-}
-
-function download(name: string, text: string) {
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click()
-}
+createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>)

@@ -1,9 +1,13 @@
-# Lift Log (Phase 1)
+# Lift Log
 
-1. console.firebase.google.com: create a project on the free Spark plan and add a Web app.
-2. Enable Authentication > Email/Password, and create a Firestore database.
-3. Paste `firestore.rules` into Firestore > Rules and publish.
-4. Copy `.env.example` to `.env` and fill in the web app config values.
-5. `npm install`, then `npm run dev`. `npm run build` type-checks and builds.
-6. Push to GitHub, import into Vercel, and add the same four variables there.
-7. In Firebase Authentication > Settings > Authorized domains, add your Vercel domain.
+## Firebase
+1. Authentication > Sign-in method: enable Google.
+2. Create a Firestore database, paste `firestore.rules` into its Rules tab, publish.
+3. Project settings > Your apps: add a Web app and copy its config.
+
+## Run
+Copy `.env.example` to `.env.local`, fill it in, then `npm install && npm run dev`.
+
+## Deploy
+Push to GitHub, import the repo in Vercel, add the four `VITE_FIREBASE_*` variables, deploy.
+Then add your Vercel domain under Firebase Authentication > Settings > Authorized domains.
