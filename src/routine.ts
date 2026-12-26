@@ -1,4 +1,4 @@
-export type Exercise = { name: string; sets: number; target: string }
+export type Exercise = { name: string; sets: number; target: string; note?: string }
 export type Day = { name: string; exercises: Exercise[] }
 export type SetLog = { kg: string; reps: string; rir: string; done: boolean }
 export type Session = { id: string; day: string; date: number; status: 'active' | 'done' | 'skipped'; note: string

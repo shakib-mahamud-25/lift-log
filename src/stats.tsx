@@ -6,6 +6,10 @@ const sets = (s: Session, name: string) => s.exercises.filter(e => e.name === na
 
 /** Double progression: top of range with 1+ reps left, two sessions running */
 export function suggest(history: Session[], e: Exercise, step: number): { text: string; kg?: string } | null {
+  const three = history.map(s => sets(s, e.name)).filter(l => l.length).slice(0, 3)
+  const top3 = three.map(l => Math.max(...l.map(x => +x.kg || 0))), reps = three.map(l => l.reduce((t, x) => t + +x.reps, 0))
+  if (three.length === 3 && top3.every(k => k === top3[0]) && reps[0] <= reps[2] && three[0].some(x => x.rir === '0'))
+    return { text: 'Stalled for 3 sessions. Try a lighter week or an easier variation.' }
   const last = history.map(s => sets(s, e.name)).filter(l => l.length).slice(0, 2)
   const top = Number(e.target.split(' ')[0].match(/\d+/g)?.pop())
   if (last.length < 2 || !top) return null
@@ -62,12 +66,17 @@ export function Progress({ done, body, save }: { done: Session[]; body: Body; sa
       <Line label="Best set (kg, or reps if unweighted)" points={[...done].reverse().map(s => sets(s, chosen)).filter(l => l.length).map(l => Math.max(...l.map(x => +x.kg || 0)) || Math.max(...l.map(x => +x.reps)))} />
       <h2>Personal records</h2>{all.map(([n, b]) => <p key={n} className="text-sm">{n}: {b.kg ? `${b.kg} kg × ` : ''}{b.reps}</p>)}
     </section>}
+    <section className="card"><h2>Last 5 weeks</h2><div className="grid grid-cols-7 gap-1 mt-2">{Array.from({ length: 35 }, (_, k) => {
+      const d = new Date(); d.setDate(d.getDate() - 34 + k)
+      const on = done.some(s => new Date(s.date).toDateString() === d.toDateString())
+      return <span key={k} title={d.toDateString()} className={`rounded text-center text-xs py-2 ${on ? 'main' : 'card !p-0 !py-2'}`}>{d.getDate()}</span>
+    })}</div><p className="text-sm mt-2">{done.filter(s => s.date > Date.now() - 30 * 864e5).length} workouts in the last 30 days.</p></section>
     <h2>History</h2>
   </>
 }
 
 // Primary muscles | secondary muscles
-const MAP: Record<string, string> = {
+export const MAP: Record<string, string> = {
   'Goblet squat': 'Quads,Glutes|Core', 'Incline DB chest press': 'Chest|Shoulders,Triceps', 'Single-arm DB row': 'Back|Biceps,Forearms',
   'DB lateral raises': 'Shoulders|', 'DB bicep curls': 'Biceps|Forearms', 'Standing calf raises': 'Calves|', 'Plank': 'Core|Shoulders',
   'DB Romanian deadlift': 'Hamstrings,Glutes|Back,Forearms', 'Pull-ups': 'Back|Biceps,Forearms', 'Flat DB chest press': 'Chest|Shoulders,Triceps',
@@ -87,7 +96,10 @@ export function Anatomy({ done }: { done: Session[] }) {
   const week = (m: string) => done.filter(s => s.date > Date.now() - 7 * 864e5).reduce((t, s) => t + volume(s, m), 0)
   const color = (v: number) => !v ? '#a8aca6' : v < 4 ? '#D6A45D' : v < 10 ? '#6f9a7d' : '#2f5340'
   const trained = done.filter(s => volume(s, pick))
+  const names = [...new Set(SHAPES.map(x => x[0]))]
   return <div className="grid md:grid-cols-2 gap-4">
+    <section className="card md:col-span-2"><h2>Sets per muscle, last 7 days</h2>{names.map(m => <div key={m} className="flex items-center gap-2 text-sm">
+      <span className="w-24">{m}</span><span className="h-3 rounded" style={{ width: `${Math.min(week(m), 20) * 3}%`, background: color(week(m)) }} />{week(m)}</div>)}</section>
     <section className="card">
       <svg viewBox="0 0 260 260" className="w-full max-h-[60vh]">
         {[60, 200].map(x => <circle key={x} cx={x} cy={22} r={14} fill="#a8aca6" />)}
